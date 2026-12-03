@@ -120,12 +120,12 @@ fetch_acs_voi = function(sel_voi_id,
       filter(available) %>%
       select(-available) %>%
       mutate(acs_result = pmap(.l = list(statefp,countyfp,year,table_number),
-                               ~safe_get_acs(geography = formatted_geog_level,
-                                        table = ..4,
-                                        year = ..3, 
-                                        survey = sel_survey,
-                                        state = ..1,
-                                        county = ..2))) %>%
+                               ~get_acs(geography = formatted_geog_level,
+                                             table = ..4,
+                                             year = ..3, 
+                                             survey = sel_survey,
+                                             state = ..1,
+                                             county = ..2))) %>%
       unnest(acs_result) %>%
       rename(parent_geog_geoid = geoid)
   }else if(sel_parent_geog_type == "Core Based Statistical Areas"){
@@ -135,10 +135,10 @@ fetch_acs_voi = function(sel_voi_id,
       filter(available) %>%
       select(-available) %>%
       mutate(acs_result = pmap(.l = list(year,table_number),
-                               ~safe_get_acs(geography = formatted_geog_level,
-                                        table = ..2,
-                                        year = ..1, 
-                                        survey = sel_survey))) %>%
+                               ~get_acs(geography = formatted_geog_level,
+                                             table = ..2,
+                                             year = ..1, 
+                                             survey = sel_survey))) %>%
       unnest(acs_result) %>%
       filter(GEOID %in% sel_parent_geog_geoids$geoid) %>%
       rename(parent_geog_geoid = geoid)
@@ -150,11 +150,11 @@ fetch_acs_voi = function(sel_voi_id,
       filter(available) %>%
       select(-available) %>%
       mutate(acs_result = pmap(.l = list(statefp,year,table_number),
-                               ~safe_get_acs(geography = formatted_geog_level,
-                                        table = ..3,
-                                        year = ..2, 
-                                        survey = sel_survey,
-                                        state = ..1))) %>%
+                               ~get_acs(geography = formatted_geog_level,
+                                             table = ..3,
+                                             year = ..2, 
+                                             survey = sel_survey,
+                                             state = ..1))) %>%
       unnest(acs_result) %>%
       filter(GEOID %in% sel_parent_geog_geoids$geoid) %>% 
       rename(parent_geog_geoid = geoid)
@@ -185,7 +185,15 @@ fetch_acs_voi = function(sel_voi_id,
         if(length(split)==2){
           return("age_total_pop")
         }else if (length(split)==3){
-          return(NA)
+          #Sex subtotal rows (B01001_002 / B01001_026). Labels end in ":" in
+          #newer vintages and have no colon in older ones, so match the start.
+          if(str_detect(split[3], "^Male")){
+            return("age_male_total")
+          }else if(str_detect(split[3], "^Female")){
+            return("age_female_total")
+          }else{
+            return(NA)
+          }
         }else{
           if(split[4] == "Under 5 years"){
             return("age_under_5")
@@ -213,7 +221,8 @@ fetch_acs_voi = function(sel_voi_id,
                                           "age_45_to_49","age_50_to_54" ,"age_55_to_59",
                                           "age_60_and_61","age_62_to_64","age_65_and_66",
                                           "age_67_to_69","age_70_to_74","age_75_to_79",
-                                          "age_80_to_84","age_85_plus","age_total_pop"))) %>%
+                                          "age_80_to_84","age_85_plus","age_total_pop",
+                                          "age_male_total","age_female_total"))) %>%
       arrange(query_geog_geoid,col_name) %>%
       pivot_wider(names_from=col_name,values_from=estimate) %>%
       mutate(age_under_18 = age_under_5 + age_5_to_9 + age_10_to_14 +
@@ -695,6 +704,72 @@ fetch_acs_voi = function(sel_voi_id,
       arrange(query_geog_geoid,col_name) %>%
       pivot_wider(names_from = col_name, values_from = estimate)
     
+  }else if (sel_voi_id == 21){
+    ## 21) Employment Status (B23025) ----------------------
+    #Universe: population 16 years and over.
+    #Mapped by variable code, not label, so changes to label punctuation
+    #between vintages don't break the join.
+    emp_col_ref = tribble(
+      ~variable,    ~col_name,
+      "B23025_001", "emp_status_pop",
+      "B23025_002", "labor_force_total",
+      "B23025_003", "labor_force_civilian",
+      "B23025_004", "labor_force_civilian_employed",
+      "B23025_005", "labor_force_civilian_unemployed",
+      "B23025_006", "labor_force_military",
+      "B23025_007", "not_in_labor_force"
+    )
+    
+    clean = raw %>%
+      rename(query_geog_geoid = GEOID) %>%
+      select(-NAME, - moe) %>%
+      left_join(emp_col_ref, by = "variable") %>%
+      filter(!is.na(col_name)) %>%
+      mutate(col_name = factor(col_name, ordered = TRUE,
+                               levels = emp_col_ref$col_name)) %>%
+      group_by(survey,year,parent_geog_geoid, parent_geog_label,
+               query_geog_geoid,col_name) %>%
+      summarise(estimate = sum(estimate,na.rm = TRUE)) %>%
+      ungroup() %>%
+      arrange(query_geog_geoid,col_name) %>%
+      pivot_wider(names_from = col_name, values_from = estimate)
+    
+  }else if (sel_voi_id == 22){
+    ## 22) Rent Burden - Gross Rent as % of Household Income (B25070) ------
+    #Universe: renter-occupied housing units. "Not computed" (rent_burden_na)
+    #covers units with no cash rent or zero/negative household income.
+    rent_col_ref = tribble(
+      ~variable,    ~col_name,
+      "B25070_001", "rent_occupied_units",
+      "B25070_002", "rent_burden_less_than_10",
+      "B25070_003", "rent_burden_10_to_15",
+      "B25070_004", "rent_burden_15_to_20",
+      "B25070_005", "rent_burden_20_to_25",
+      "B25070_006", "rent_burden_25_to_30",
+      "B25070_007", "rent_burden_30_to_35",
+      "B25070_008", "rent_burden_35_to_40",
+      "B25070_009", "rent_burden_40_to_50",
+      "B25070_010", "rent_burden_50_plus",
+      "B25070_011", "rent_burden_na"
+    )
+    
+    clean = raw %>%
+      rename(query_geog_geoid = GEOID) %>%
+      select(-NAME, - moe) %>%
+      left_join(rent_col_ref, by = "variable") %>%
+      filter(!is.na(col_name)) %>%
+      mutate(col_name = factor(col_name, ordered = TRUE,
+                               levels = rent_col_ref$col_name)) %>%
+      group_by(survey,year,parent_geog_geoid, parent_geog_label,
+               query_geog_geoid,col_name) %>%
+      summarise(estimate = sum(estimate,na.rm = TRUE)) %>%
+      ungroup() %>%
+      arrange(query_geog_geoid,col_name) %>%
+      pivot_wider(names_from = col_name, values_from = estimate) %>%
+      #Standard HUD thresholds: cost-burdened = 30%+, severely = 50%+
+      mutate(rent_burden_30_plus = rent_burden_30_to_35 + rent_burden_35_to_40 +
+               rent_burden_40_to_50 + rent_burden_50_plus)
+    
   }
   
   rm(raw)
@@ -865,7 +940,7 @@ fetch_decennial_census_voi = function(sel_voi_id,
   
   rm(raw)
   
-
+  
   return(clean %>% select(-any_of("table_number")))
 }
 
